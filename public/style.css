@@ -810,11 +810,13 @@ body {
 }
 
 .donut-center strong {
-  max-width: 125px;
+  width: 96px;
   color: var(--blue-dark);
-  font-size: 0.95rem;
+  font-size: clamp(0.55rem, 0.8vw, 0.72rem);
+  letter-spacing: -0.04em;
+  line-height: 1.15;
   text-align: center;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .donut-center span {
