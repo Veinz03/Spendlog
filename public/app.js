@@ -4,9 +4,17 @@ const currencyFormatter = new Intl.NumberFormat('en-PH', {
   minimumFractionDigits: 2
 });
 const PAGE_SIZE = 5;
+const TRANSACTION_PAGE_SIZE = 10;
+const REPORT_PREVIEW_SIZE = 5;
 
 let transactionPage = 1;
 let categoryPage = 1;
+let dailyReportExpanded = false;
+let monthlyReportExpanded = false;
+let dailyAnalyticsRows = [];
+let monthlyAnalyticsRows = [];
+let activeAnalyticsType = 'daily';
+let analyticsResizeFrame = 0;
 
 const form = document.getElementById('expense-form');
 const dateInput = document.getElementById('date');
@@ -22,6 +30,8 @@ const resetFilterBtn = document.getElementById('reset-filter-btn');
 const filterStatus = document.getElementById('filter-status');
 const sidebar = document.getElementById('app-sidebar');
 const sidebarToggle = document.getElementById('sidebar-toggle');
+const expenseDialog = document.getElementById('expense-dialog');
+const closeExpenseDialog = document.getElementById('close-expense-dialog');
 const expenseFields = {
   date: document.getElementById('date-error'),
   description: document.getElementById('description-error'),
@@ -117,6 +127,7 @@ async function loadDashboard() {
   renderCategoryReport(data.reports.category);
   renderDailyReport(data.reports.daily);
   renderMonthlyReport(data.reports.monthly);
+  renderAnalyticsChart(data.reports.daily, data.reports.monthly);
 }
 
 function renderSummary(expenses, categories) {
@@ -210,9 +221,9 @@ function renderCategoryDonut(rows) {
   `;
 }
 
-function renderPagination(containerId, itemCount, currentPage, onPageChange) {
+function renderPagination(containerId, itemCount, currentPage, onPageChange, pageSize = PAGE_SIZE) {
   const container = document.getElementById(containerId);
-  const pageCount = Math.ceil(itemCount / PAGE_SIZE);
+  const pageCount = Math.ceil(itemCount / pageSize);
   const page = Math.min(Math.max(currentPage, 1), Math.max(pageCount, 1));
 
   if (pageCount <= 1) {
@@ -220,8 +231,8 @@ function renderPagination(containerId, itemCount, currentPage, onPageChange) {
     return page;
   }
 
-  const firstItem = (page - 1) * PAGE_SIZE + 1;
-  const lastItem = Math.min(page * PAGE_SIZE, itemCount);
+  const firstItem = (page - 1) * pageSize + 1;
+  const lastItem = Math.min(page * pageSize, itemCount);
   container.innerHTML = `
     <span class="pagination-summary">Showing ${firstItem}–${lastItem} of ${itemCount}</span>
     <div class="pagination-buttons">
@@ -252,9 +263,13 @@ function renderExpensesTable(expenses) {
     page => {
       transactionPage = page;
       renderExpensesTable(expenses);
-    }
+    },
+    TRANSACTION_PAGE_SIZE
   );
-  const pageExpenses = expenses.slice((transactionPage - 1) * PAGE_SIZE, transactionPage * PAGE_SIZE);
+  const pageExpenses = expenses.slice(
+    (transactionPage - 1) * TRANSACTION_PAGE_SIZE,
+    transactionPage * TRANSACTION_PAGE_SIZE
+  );
   tbody.innerHTML = pageExpenses.map(item => `
     <tr>
       <td>${escapeHtml(item.date)}</td>
@@ -295,31 +310,177 @@ function renderCategoryReport(rows) {
 function renderDailyReport(rows) {
   const tbody = document.getElementById('daily-report-body');
   if (!rows.length) {
+    dailyReportExpanded = false;
     tbody.innerHTML = `<tr><td colspan="2" class="empty-row">No data in range.</td></tr>`;
+    renderReportToggle('daily-report-toggle', 'daily-report-body', 0, false);
     return;
   }
 
-  tbody.innerHTML = rows.map(row => `
+  if (rows.length <= REPORT_PREVIEW_SIZE) dailyReportExpanded = false;
+  const visibleRows = dailyReportExpanded ? rows : rows.slice(0, REPORT_PREVIEW_SIZE);
+  tbody.innerHTML = visibleRows.map(row => `
     <tr>
       <td>${escapeHtml(row.date)}</td>
       <td class="num">${currencyFormatter.format(row.total)}</td>
     </tr>
   `).join('');
+  renderReportToggle('daily-report-toggle', 'daily-report-body', rows.length, dailyReportExpanded, () => {
+    dailyReportExpanded = !dailyReportExpanded;
+    renderDailyReport(rows);
+  });
 }
 
 function renderMonthlyReport(rows) {
   const tbody = document.getElementById('monthly-report-body');
   if (!rows.length) {
+    monthlyReportExpanded = false;
     tbody.innerHTML = `<tr><td colspan="2" class="empty-row">No data in range.</td></tr>`;
+    renderReportToggle('monthly-report-toggle', 'monthly-report-body', 0, false);
     return;
   }
 
-  tbody.innerHTML = rows.map(row => `
+  if (rows.length <= REPORT_PREVIEW_SIZE) monthlyReportExpanded = false;
+  const visibleRows = monthlyReportExpanded ? rows : rows.slice(0, REPORT_PREVIEW_SIZE);
+  tbody.innerHTML = visibleRows.map(row => `
     <tr>
       <td>${escapeHtml(formatMonthLabel(row.month))}</td>
       <td class="num">${currencyFormatter.format(row.total)}</td>
     </tr>
   `).join('');
+  renderReportToggle('monthly-report-toggle', 'monthly-report-body', rows.length, monthlyReportExpanded, () => {
+    monthlyReportExpanded = !monthlyReportExpanded;
+    renderMonthlyReport(rows);
+  });
+}
+
+function renderReportToggle(containerId, bodyId, itemCount, isExpanded, onToggle) {
+  const container = document.getElementById(containerId);
+  if (itemCount <= REPORT_PREVIEW_SIZE) {
+    container.innerHTML = '';
+    return;
+  }
+
+  const label = isExpanded ? 'Show less' : `Show all (${itemCount - REPORT_PREVIEW_SIZE} more)`;
+  container.innerHTML = `<button type="button" class="report-toggle-button" aria-controls="${bodyId}" aria-expanded="${isExpanded}">${label}</button>`;
+  container.querySelector('button').addEventListener('click', onToggle);
+}
+
+function chartLabelIndexes(length, maxLabels) {
+  const labelCount = Math.min(length, maxLabels);
+  return new Set(Array.from({ length: labelCount }, (_, index) => (
+    Math.round(index * (length - 1) / Math.max(labelCount - 1, 1))
+  )));
+}
+
+function smoothLinePath(points) {
+  if (!points.length) return '';
+  let path = `M ${points[0].x},${points[0].y}`;
+
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const previous = points[Math.max(index - 1, 0)];
+    const current = points[index];
+    const next = points[index + 1];
+    const following = points[Math.min(index + 2, points.length - 1)];
+    const controlOne = {
+      x: current.x + (next.x - previous.x) / 6,
+      y: current.y + (next.y - previous.y) / 6
+    };
+    const controlTwo = {
+      x: next.x - (following.x - current.x) / 6,
+      y: next.y - (following.y - current.y) / 6
+    };
+    path += ` C ${controlOne.x},${controlOne.y} ${controlTwo.x},${controlTwo.y} ${next.x},${next.y}`;
+  }
+
+  return path;
+}
+
+function renderAnalyticsChart(dailyRows, monthlyRows) {
+  if (dailyRows && monthlyRows) {
+    dailyAnalyticsRows = dailyRows;
+    monthlyAnalyticsRows = monthlyRows;
+  }
+
+  const chart = document.getElementById('analytics-chart');
+  const type = activeAnalyticsType;
+  const buttons = document.querySelectorAll('.analytics-tab');
+  buttons.forEach(button => {
+    const isActive = button.dataset.chartType === type;
+    button.classList.toggle('is-active', isActive);
+    button.setAttribute('aria-pressed', String(isActive));
+  });
+
+  const rows = type === 'daily' ? dailyAnalyticsRows : monthlyAnalyticsRows;
+  if (!rows.length) {
+    chart.innerHTML = `<p class="empty-chart">No ${type} totals for this date range.</p>`;
+    return;
+  }
+
+  const sortedRows = rows.slice().sort((a, b) => {
+    const first = type === 'daily' ? a.date : a.month;
+    const second = type === 'daily' ? b.date : b.month;
+    return first.localeCompare(second);
+  });
+  const values = sortedRows.map(row => Math.max(0, Number(row.total) || 0));
+  const maxValue = values.reduce((max, value) => Math.max(max, value), 1);
+  const width = Math.max(chart.clientWidth, 240);
+  const height = 280;
+  const plot = { left: 112, right: width - 18, top: 24, bottom: 224 };
+  const plotWidth = plot.right - plot.left;
+  const plotHeight = plot.bottom - plot.top;
+  const xForIndex = index => plot.left + (
+    sortedRows.length === 1 ? plotWidth / 2 : index * plotWidth / (sortedRows.length - 1)
+  );
+  const yForValue = value => plot.bottom - value / maxValue * plotHeight;
+  const coordinates = values.map((value, index) => ({
+    x: type === 'daily'
+      ? xForIndex(index)
+      : plot.left + (index + 0.5) * plotWidth / sortedRows.length,
+    y: yForValue(value)
+  }));
+  const gridLines = Array.from({ length: 5 }, (_, index) => {
+    const ratio = 1 - index / 4;
+    const y = plot.top + index * plotHeight / 4;
+    return `<g class="analytics-gridline"><line x1="${plot.left}" y1="${y}" x2="${plot.right}" y2="${y}"></line><text class="analytics-axis-label" x="${plot.left - 8}" y="${y + 3}" text-anchor="end">${escapeHtml(currencyFormatter.format(maxValue * ratio))}</text></g>`;
+  }).join('');
+  const labelIndexes = chartLabelIndexes(sortedRows.length, width < 400 ? 3 : 5);
+  const dateLabels = sortedRows.map((row, index) => {
+    if (!labelIndexes.has(index)) return '';
+    const label = type === 'daily'
+      ? formatChartDate(row.date)
+      : escapeHtml(new Date(`${row.month}-01T00:00:00`).toLocaleDateString('en-US', {
+        month: 'short',
+        year: '2-digit'
+      }));
+    return `<text class="analytics-axis-label analytics-date-label" x="${coordinates[index].x}" y="${plot.bottom + 27}" text-anchor="middle">${label}</text>`;
+  }).join('');
+
+  let chartMarks;
+  if (type === 'daily') {
+    const line = smoothLinePath(coordinates);
+    const area = `${line} L ${coordinates[coordinates.length - 1].x},${plot.bottom} L ${coordinates[0].x},${plot.bottom} Z`;
+    const points = coordinates.map((point, index) => `
+      <circle class="analytics-point" cx="${point.x}" cy="${point.y}" r="3.5" tabindex="0">
+        <title>${escapeHtml(sortedRows[index].date)}: ${escapeHtml(currencyFormatter.format(values[index]))}</title>
+      </circle>
+    `).join('');
+    chartMarks = `<path class="analytics-area" d="${area}"></path><path class="analytics-line" d="${line}"></path>${points}`;
+  } else {
+    chartMarks = coordinates.map((point, index) => {
+      const barWidth = Math.min(42, plotWidth / sortedRows.length * 0.68);
+      const barHeight = plot.bottom - point.y;
+      const monthLabel = formatMonthLabel(sortedRows[index].month);
+      return `<rect class="analytics-bar" x="${point.x - barWidth / 2}" y="${point.y}" width="${barWidth}" height="${barHeight}" rx="3" tabindex="0"><title>${escapeHtml(monthLabel)}: ${escapeHtml(currencyFormatter.format(values[index]))}</title></rect>`;
+    }).join('');
+  }
+
+  chart.innerHTML = `
+    <svg class="analytics-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${type === 'daily' ? 'Daily totals area chart' : 'Monthly totals bar chart'}">
+      ${gridLines}
+      ${chartMarks}
+      ${dateLabels}
+    </svg>
+  `;
 }
 
 form.addEventListener('submit', async (e) => {
@@ -382,6 +543,36 @@ function setSidebarOpen(isOpen) {
 
 sidebarToggle.addEventListener('click', () => {
   setSidebarOpen(!sidebar.classList.contains('is-open'));
+});
+
+function openExpenseDialog() {
+  setSidebarOpen(false);
+  if (!expenseDialog.open) expenseDialog.showModal();
+  dateInput.focus();
+}
+
+document.querySelectorAll('[data-open-expense-dialog]').forEach(button => {
+  button.addEventListener('click', openExpenseDialog);
+});
+document.getElementById('open-expense-dialog').addEventListener('click', openExpenseDialog);
+closeExpenseDialog.addEventListener('click', () => expenseDialog.close());
+expenseDialog.addEventListener('click', event => {
+  if (event.target === expenseDialog) expenseDialog.close();
+});
+
+document.querySelectorAll('.analytics-tab').forEach(button => {
+  button.addEventListener('click', () => {
+    activeAnalyticsType = button.dataset.chartType;
+    renderAnalyticsChart();
+  });
+});
+
+window.addEventListener('resize', () => {
+  if (analyticsResizeFrame) cancelAnimationFrame(analyticsResizeFrame);
+  analyticsResizeFrame = requestAnimationFrame(() => {
+    analyticsResizeFrame = 0;
+    renderAnalyticsChart();
+  });
 });
 
 document.querySelectorAll('.sidebar-nav .nav-link').forEach(link => {
