@@ -654,6 +654,10 @@ body {
   margin: 0;
 }
 
+.dashboard-grid .card {
+  min-width: 0;
+}
+
 .summary-card {
   min-width: 0;
 }
@@ -707,6 +711,7 @@ body {
 .main-column,
 .insights-column {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 1.2rem;
 }
