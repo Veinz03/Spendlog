@@ -701,6 +701,7 @@ body {
   grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.9fr);
   align-items: start;
   gap: 1.2rem;
+  margin-bottom: 1.2rem;
 }
 
 .main-column,
